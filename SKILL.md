@@ -9,6 +9,10 @@ Skill ini membungkus tool upstream **kriptolia/flop-agent** (`kfa`, MIT, v0.1.16
 dengan playbook compounding yang teruji nyata di FLOP **testnet** pada 13 Des 2026.
 Kode upstream bukan milik kami — lihat `NOTICE`. Yang kami tambahkan: wrapper aman
 (lock anti-proses-ganda, preflight finality, klaim sekuensial) dan aturan main di bawah.
+Panduan lengkap dwibahasa untuk manusia ada di [GUIDE.md](GUIDE.md) — baca itu
+untuk langkah demi langkah (identitas, preflight, sesi pertama, klaim async,
+tangga escrow, cek explorer tanpa connect, kesiapan airdrop,
+troubleshooting/FAQ, checklist); file ini adalah versi aturan wajib untuk agen.
 
 ## Hasil teruji (13 Des 2026, testnet)
 

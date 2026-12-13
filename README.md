@@ -10,6 +10,12 @@ a safe wrapper (single-process lock, finality preflight, sequential refill
 claim) and the operating rules that made compounding work in practice.
 See [NOTICE](NOTICE) for attribution.
 
+**📖 Full guide: [GUIDE.md](GUIDE.md)** — complete bilingual walkthrough
+(Indonesian main, English summary per section): compounding loop,
+security, identity setup, finality preflight, first session, async claim
+in detail, escrow ladder, explorer checks without connecting, airdrop
+readiness, troubleshooting/FAQ, and checklists.
+
 **Core feature — async faucet claim.** The refill half of the loop is the
 upstream async claim, `kfa claim --retry-minutes 30`: the faucet queue is
 asynchronous, so the tool retries patiently (about once a minute), honours
@@ -159,6 +165,7 @@ the fee (~0.2–0.4 FLOP).
 ## Layout
 
 ```
+GUIDE.md                        Full bilingual guide (ID main + EN summaries)
 SKILL.md                        Agent skill instructions (ID + EN summary)
 README.md                       This file
 NOTICE                          Upstream attribution
@@ -188,7 +195,10 @@ paymentInfo (estimasi tool meremehkan 4–5×), cek finality lag sebelum spend
 (macet ratusan blok = tunggu; lag <50 dan bergerak = jalan), jangan
 `--ignore-fees`/`--allow-unproven`, verifikasi on-chain bila tool diam, escrow
 naik bertahap (refund hanya rugi fee), journal = secret, testnet saja, password
-hanya lewat env. Cara pakai lengkap ada di bagian Usage di atas dan `SKILL.md`.
+hanya lewat env. Cara pakai lengkap ada di [GUIDE.md](GUIDE.md) (panduan
+dwibahasa: loop compounding, keamanan, preflight finality, sesi pertama,
+klaim async, tangga escrow, cek explorer tanpa connect, kesiapan airdrop,
+troubleshooting/FAQ, checklist), bagian Usage di atas, dan `SKILL.md`.
 
 ## License
 
