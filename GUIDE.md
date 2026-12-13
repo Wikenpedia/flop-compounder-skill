@@ -179,6 +179,7 @@ scripts/preflight-finality.mjs  Sampler lag finality (RPC wss testnet)
 scripts/discover-miners.mjs     Discovery miner read-only + 10 gerbang operator (DRY)
 scripts/run-session.sh          Runner satu sesi + lock + klaim sekuensial
 scripts/claim-refill.sh         Klaim faucet ASYNC (inti): retry, nonce sama, lock
+patches/miner-filter.md         Patch lokal --miner: langkah, preview, revert
 prompts/long-prompt.txt         Contoh prompt panjang ±900 kata
 ```
 
@@ -532,6 +533,21 @@ reset.*
 - **Passphrase terekspos** — rotasi segera (bagian 2 poin 6): enkripsi
   ulang keystore dengan passphrase baru, verifikasi yang lama ditolak
   dan alamat sama, hapus file sementara.
+- **Kandidat discovery tidak bisa dipilih tool** — `kfa` upstream tidak
+  punya opsi target miner dan ranking-nya bisa memilih miner yang gagal
+  gerbang. Patch lokal `--miner` mengarahkan filter sebelum ranking,
+  tetapi hanya ke miner yang sudah ada di daftar kandidat tool. Contoh
+  nyata: `m20` lolos discovery tetapi tidak ada di daftar tool
+  (quantnode `m01`–`m08` saja), jadi target terbaik yang tersedia `m01`.
+  Lihat [patches/miner-filter.md](patches/miner-filter.md); preview wajib
+  membuktikan miner terpilih sebelum kirim.
+- **`RECONCILIATION_UNKNOWN` / settlement tidak terverifikasi** — miner
+  bisa sudah merespons dan channel terbuka, tetapi putusnya WebSocket
+  RPC membuat cooperative settlement tidak terbukti. Jangan langsung
+  menyimpulkan PAID atau membuka channel pengganti. Tunggu hasil
+  refund/settle dan verifikasi state on-chain. Contoh nyata escrow 2 ke
+  `m01`: escrow kembali penuh, fee aktual 0,202104, `miner_paid` 0,
+  refill 0, saldo 20,403925 → 20,201821, pending 0.
 
 ### FAQ
 
@@ -573,6 +589,8 @@ Sebelum sesi:
 - [ ] Tidak ada proses `kfa.mjs` lain berjalan; jadwal klaim otomatis mati.
 - [ ] Discovery + 10 gerbang operator (bagian 13) lolos untuk miner tujuan;
       tidak ada kandidat lolos = tidak belanja.
+- [ ] Miner tujuan ada di daftar kandidat tool dan preview `--miner`
+      (patch lokal, bila dipakai) benar-benar memilih miner itu.
 - [ ] Preflight finality OK (lag < 50, finalized bergerak).
 - [ ] Fee realistis paymentInfo ≤ 0,75 FLOP/sesi.
 - [ ] Escrow sesuai tangga (0,60 → 5 → 6 → 10 → 15 → 22 …) dan saldo
@@ -666,6 +684,37 @@ Urutan pilih kandidat: `in_progress` terkecil → slot terbanyak → escrow
 termurah. **Kalau tidak ada yang lolos 10 gerbang: jangan belanja. Diam
 itu benar.**
 
+### Mengarahkan sesi ke kandidat: patch lokal `--miner`
+
+Ada jurang antara discovery dan eksekusi: `kfa` upstream tidak punya
+opsi target miner, dan ranking bawaannya pernah berulang kali memilih
+miner non-flopmesh yang gagal gerbang (tidak ada di daftar flopmesh,
+probe endpoint gagal, atau offer mailbox kosong). Kandidat yang lolos
+discovery jadi tidak bisa dipilih.
+
+Solusi yang kami uji adalah patch lokal minimal pada salinan upstream:
+tambah `"miner"` ke `KNOWN_OPTIONS` di `lib.mjs`, lalu filter kandidat
+di `loadCandidates` pada `kfa.mjs` berdasarkan substring alamat/host
+secara case-insensitive **sebelum ranking**, dengan log hasil filter
+`X/<total>`. Backup `.bak-operator` dibuat lebih dulu; logika fee,
+journal, settlement, recovery, dan klaim tidak diubah. Instruksi lengkap,
+preview, dan cara revert ada di
+[patches/miner-filter.md](patches/miner-filter.md). Ini patch lokal,
+bukan fitur upstream; periksa ulang setiap upstream berubah.
+
+Filter hanya bisa memilih miner yang sudah ada di daftar kandidat tool.
+Pada 13 Des 2026 kandidat flopmesh `m20` lolos gerbang, tetapi tidak ada
+di daftar tool (daftar miner GitHub saat itu hanya quantnode
+`m01`–`m08`), jadi target terbaik yang tersedia adalah `m01`
+(reliability 70,4%, pembayaran terakhir 3,2 menit lalu, probe
+`/health` 401 = hidup, slot 3, `in_progress` 17). Sesi escrow 2:
+channel terbuka dan miner merespons, tetapi cooperative settlement tidak
+terverifikasi karena WebSocket RPC putus
+(`RECONCILIATION_UNKNOWN`). Escrow 2 kembali penuh, fee aktual 0,202104,
+`miner_paid` 0, refill 0, saldo 20,403925 → 20,201821, pending 0.
+Patch terbukti mengarahkan miner; settlement tetap harus diverifikasi
+on-chain dan tidak dijamin oleh gerbang.
+
 ### Kalibrasi escrow (data operator eksternal, 20 channel — bukan data kami)
 
 | Escrow | PAID | LOCKED | REFUND | Winrate | EV/percobaan |
@@ -747,7 +796,14 @@ escrow 5/6 PAID and escrow-10 ack timeout. Four costly bugs: never
 and STOP if LOCKED, exactly one spending door, audit channels via REST
 not CLI. Cron: fast wrapper → detached locked worker, silent unless
 result/problem. Money rules: dry-run first, verify receipt + on-chain
-state, report numbers, never force a spend, cap exposure.*
+state, report numbers, never force a spend, cap exposure. Upstream kfa
+cannot target a miner and its ranking may pick a gate-failing
+non-flopmesh miner; the documented local `--miner` patch filters by
+address/host before ranking without touching fee/journal/settlement/claim
+logic, but only among miners already in the tool list. In the real test,
+`m20` passed discovery yet was absent from that list, so `m01` was
+targeted; its 2 FLOP escrow refunded after `RECONCILIATION_UNKNOWN`,
+with 0.202104 fee and no refill.*
 
 ---
 

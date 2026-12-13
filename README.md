@@ -36,6 +36,7 @@ single-process lock and balance checks before/after. Busy / capacity-full /
 | 0.60 FLOP | settled PAID, miner_paid 0.51 | +10 FLOP |
 | 5 FLOP | settled PAID, miner_paid 4.25 | +10 FLOP |
 | 6 FLOP | settled PAID, miner_paid 5.10 | **+12 FLOP** |
+| 2 FLOP to `m01` via local `--miner` patch | full refund, `RECONCILIATION_UNKNOWN`, fee 0.202104 | 0 |
 
 The escrow-6 session proved the refill formula:
 **refill = 2 × finalized spend, minimum 10 FLOP, cap 1,000 FLOP/account/24h**,
@@ -74,6 +75,16 @@ Max spend that still earns a full refill: 500 FLOP/day.
 - **Another kfa process is running** — the wrapper refuses to start. Never
   run claim and spend in parallel (journal overwrite); disable scheduled
   auto-claims while compounding.
+- **Discovery candidate cannot be selected** — upstream `kfa` has no
+  miner-target option and may rank a gate-failing miner first. See the
+  documented local patch in
+  [patches/miner-filter.md](patches/miner-filter.md); it only filters
+  miners already in the tool's candidate list, so preview must prove the
+  target before sending.
+- **`RECONCILIATION_UNKNOWN`** — the miner may have responded while an RPC
+  WebSocket disconnect prevented cooperative-settlement verification.
+  Wait for settle/refund and verify on-chain; do not open a replacement
+  channel blindly.
 
 ## Install
 
@@ -176,6 +187,11 @@ the fee (~0.2–0.4 FLOP).
     (flopscan REST). No passing candidate = do not spend. Never
     `--offline`, one spending door only, audit channels via REST not CLI,
     wait 3 minutes before calling a channel failed and STOP if LOCKED.
+11. **Prove the miner target in preview.** Upstream cannot target a miner;
+    the optional local `--miner` patch filters address/host before ranking
+    without changing fee/journal/settlement/claim logic. It cannot select
+    a discovery candidate absent from the tool list (real example: `m20`
+    passed discovery but was absent; `m01` was the best available target).
 
 ## Layout
 
@@ -189,6 +205,7 @@ scripts/preflight-finality.mjs  Finality lag sampler (RPC wss testnet)
 scripts/discover-miners.mjs     Read-only miner discovery: join 3 lists by address + 10 operator gates (DRY)
 scripts/run-session.sh          Locked single-session runner + sequential claim
 scripts/claim-refill.sh         Async faucet claim (core): retry, same nonce, lock, status checks
+patches/miner-filter.md         Local --miner patch: steps, preview, revert, real-session result
 prompts/long-prompt.txt         Generic ~900-word prompt example
 ```
 

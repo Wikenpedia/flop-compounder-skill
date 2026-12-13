@@ -21,6 +21,7 @@ troubleshooting/FAQ, checklist); file ini adalah versi aturan wajib untuk agen.
 | 0,60 FLOP | settled PAID, miner_paid 0,51 | +10 FLOP |
 | 5 FLOP | settled PAID, miner_paid 4,25 | +10 FLOP |
 | 6 FLOP | settled PAID, miner_paid 5,10 | **+12 FLOP** |
+| 2 FLOP ke `m01` via patch `--miner` | refund penuh, `RECONCILIATION_UNKNOWN`, fee 0,202104 | 0 |
 
 Sesi escrow 6 membuktikan rumus refill faucet: **refill = 2 × finalized spend,
 minimum 10 FLOP, cap 1.000 FLOP/akun/24 jam**, dengan syarat
@@ -113,6 +114,22 @@ Spend maksimal yang masih menghasilkan refill penuh: 500 FLOP/hari.
     (saldo, PAID/LOCKED/REFUNDED, winrate, biaya nyata), batasi eksposur.
     Ingat batas **3 grant/24 jam/IP** selain cap 1.000/akun; klaim tanpa
     spend ditolak `agent_spend_missing` (aturan, bukan bug).
+18. **Target miner harus terbukti di preview.** Upstream `kfa` tidak punya
+    opsi memilih miner; ranking-nya bisa memilih miner non-flopmesh yang
+    gagal gerbang. Bila memakai patch lokal `--miner`
+    ([patches/miner-filter.md](patches/miner-filter.md)): backup
+    `.bak-operator`, tambah `"miner"` ke `KNOWN_OPTIONS`, filter
+    alamat/host case-insensitive sebelum ranking, syntax check, lalu
+    preview dan verifikasi miner terpilih. Jangan ubah fee/journal/
+    settle/klaim. Filter hanya memilih miner yang sudah ada di daftar
+    tool — contoh nyata `m20` lolos discovery tetapi tidak ada di daftar
+    tool (quantnode `m01`–`m08`), jadi target terbaik yang tersedia
+    `m01`. Hasil sesi escrow 2 ke `m01`: channel terbuka, miner
+    merespons, cooperative settlement tidak terverifikasi karena WS RPC
+    putus (`RECONCILIATION_UNKNOWN`), refund penuh 2, fee aktual
+    0,202104, `miner_paid`/refill 0, saldo 20,403925 → 20,201821,
+    pending 0. Setelah hasil begitu, verifikasi on-chain dan nilai ulang;
+    jangan channel pengganti membabi buta.
 
 ## Cara pakai
 
@@ -164,4 +181,11 @@ with no young channel via flopscan REST); no passing candidate means do
 not spend. Never `--offline`, exactly one spending door, audit channels
 via REST not CLI, wait 3 minutes before calling a channel failed and STOP
 if it stays LOCKED, dry-run first and verify on-chain state; remember the
-3 grants/24h/IP limit.
+3 grants/24h/IP limit. Upstream kfa cannot target a miner and may rank a
+gate-failing non-flopmesh miner first; if using the documented local
+`--miner` patch, back up first, filter address/host before ranking,
+syntax-check, and prove the target in preview without touching
+fee/journal/settlement/claim logic. The filter only selects miners
+already in the tool list (`m20` passed discovery but was absent, so
+`m01` was the best available target); its 2 FLOP session refunded after
+`RECONCILIATION_UNKNOWN`, fee 0.202104, no refill, pending 0.
