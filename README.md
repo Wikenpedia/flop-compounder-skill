@@ -36,6 +36,38 @@ requiring `miner_paid >= 0.425` FLOP since the previous grant.
 Balance grew from the 1 FLOP starter grant to 20.534135 FLOP in one day.
 Max spend that still earns a full refill: 500 FLOP/day.
 
+## Getting started (new account)
+
+1. Create your own FLOP testnet identity/keystore locally following the
+   upstream tool's guide (`GUIDE.md` in kriptolia/flop-agent). There is no
+   email/password login: your identity is a local keypair (DID + keystore
+   file, mode 600). Back it up offline; whoever holds the keystore +
+   password controls the account. Never paste the seed/private key/keystore
+   into any website — signing always happens locally.
+2. Claim the 1 FLOP starter grant with the async claim (core feature):
+   `scripts/claim-refill.sh --retry-minutes 30`. New accounts with zero
+   balance qualify for the starter; busy/capacity messages while waiting
+   are normal queue behaviour.
+3. Check status/balance, run the finality preflight, then your first
+   session at escrow 0.60 (settled ≥ 0.50 unlocks the first refill of 10).
+4. View-only balance/channel checks: the testnet explorer
+   (testnet.flopscan.io) needs no login — paste your public address only.
+
+## Troubleshooting
+
+- **Miner acknowledgement timed out** — escrow is refunded
+  (`FORCE_OPEN_EXPIRED`), you only lose the fee (~0.13–0.34 FLOP observed).
+  Reassess miner/finality before retrying; do not blind-retry.
+- **Finality lag stuck hundreds of blocks** — wait. The tool stops safely
+  with spent 0 if finality stalls 10 minutes; no funds are lost.
+- **Claim held: busy / capacity / `spend_missing`** — normal. Without a
+  settled spend since the last grant there is nothing to refill yet.
+- **Tool looks stuck but channel may have settled** — verify on-chain
+  (explorer / status) before concluding failure or starting anything else.
+- **Another kfa process is running** — the wrapper refuses to start. Never
+  run claim and spend in parallel (journal overwrite); disable scheduled
+  auto-claims while compounding.
+
 ## Install
 
 Requirements: Node.js ≥ 20, your own FLOP testnet identity/keystore, and a
