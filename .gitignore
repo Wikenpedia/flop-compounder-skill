@@ -1,0 +1,19 @@
+# Secrets — never commit
+keystore*.json
+*keystore*
+journal*.json
+*journal*
+.env
+*.env
+*.pem
+*.key
+*passphrase*
+*password*
+*mnemonic*
+*seed*
+
+# Runtime / logs
+node_modules/
+*.log
+*.lock
+.DS_Store

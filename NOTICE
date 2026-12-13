@@ -1,0 +1,17 @@
+Attribution
+===========
+
+This project is a skill, wrapper, and playbook built on top of the upstream
+tool kriptolia/flop-agent ("kfa"), which is NOT vendored in this repository
+and is NOT our work:
+
+  kriptolia/flop-agent — https://github.com/kriptolia/flop-agent
+  Copyright (c) 2026 KriptoliaTR
+  Licensed under the MIT License.
+
+Users install the upstream tool separately from its own repository.
+All session execution (miner selection, channel open/settle, faucet claim,
+recovery) is performed by that upstream tool under its own license.
+
+The wrapper scripts, documentation, prompt example, and operating rules in
+this repository are Copyright (c) 2026 Wikenpedia, MIT licensed (see LICENSE).

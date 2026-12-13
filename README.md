@@ -1,0 +1,165 @@
+# FLOP Compounder Skill
+
+A field-tested skill, wrapper, and playbook for compounding the **FLOP testnet**
+faucet: run paid inference sessions with gradually increasing escrow, then claim
+the faucet refill — which pays back **2× your finalized spend**.
+
+Built on top of [kriptolia/flop-agent](https://github.com/kriptolia/flop-agent)
+(`kfa`, MIT). This repo does **not** vendor or claim the upstream code; it adds
+a safe wrapper (single-process lock, finality preflight, sequential refill
+claim) and the operating rules that made compounding work in practice.
+See [NOTICE](NOTICE) for attribution.
+
+**Core feature — async faucet claim.** The refill half of the loop is the
+upstream async claim, `kfa claim --retry-minutes 30`: the faucet queue is
+asynchronous, so the tool retries patiently (about once a minute), honours
+the server's `Retry-After`, and reuses the **same request nonce**, so a retry
+can never double-claim. `scripts/claim-refill.sh` wraps it with the
+single-process lock and balance checks before/after. Busy / capacity-full /
+`spend_missing` while waiting is normal queue behaviour, not an error.
+
+> ⚠️ **Testnet only.** FLOP testnet tokens have no monetary value. Never use a
+> mainnet wallet, never paste a seed phrase / private key / keystore into any
+> website, and never share your keystore password. Sessions are signed locally.
+
+## Proven results (13 Dec 2026)
+
+| Escrow session | Outcome | Faucet refill |
+|---|---|---|
+| 0.60 FLOP | settled PAID, miner_paid 0.51 | +10 FLOP |
+| 5 FLOP | settled PAID, miner_paid 4.25 | +10 FLOP |
+| 6 FLOP | settled PAID, miner_paid 5.10 | **+12 FLOP** |
+
+The escrow-6 session proved the refill formula:
+**refill = 2 × finalized spend, minimum 10 FLOP, cap 1,000 FLOP/account/24h**,
+requiring `miner_paid >= 0.425` FLOP since the previous grant.
+Balance grew from the 1 FLOP starter grant to 20.534135 FLOP in one day.
+Max spend that still earns a full refill: 500 FLOP/day.
+
+## Install
+
+Requirements: Node.js ≥ 20, your own FLOP testnet identity/keystore, and a
+starter balance from the faucet (1 FLOP for new accounts).
+
+```bash
+# 1. Install the upstream tool (kriptolia/flop-agent, MIT)
+git clone https://github.com/kriptolia/flop-agent.git ~/flop-agent
+cd ~/flop-agent && npm install
+
+# 2. Clone this skill
+git clone https://github.com/Wikenpedia/flop-compounder-skill.git
+cd flop-compounder-skill
+```
+
+## Usage
+
+```bash
+# Preflight: is chain finality healthy enough to spend?
+node scripts/preflight-finality.mjs --samples 3 --interval 30
+
+# One compounding session (escrow 6), claim refill sequentially after PAID
+FLOP_KEY_PASSWORD='your-keystore-password' \
+KFA_DIR=~/flop-agent \
+KEYSTORE=~/flop-work/keystore.json \
+scripts/run-session.sh --escrow 6 --claim-after-paid
+
+# Async faucet claim on its own (only when NO spend/other kfa process runs)
+FLOP_KEY_PASSWORD='your-keystore-password' \
+KFA_DIR=~/flop-agent \
+KEYSTORE=~/flop-work/keystore.json \
+scripts/claim-refill.sh --retry-minutes 30
+```
+
+Environment variables:
+
+| Variable | Meaning | Default |
+|---|---|---|
+| `KFA_DIR` | Clone of kriptolia/flop-agent | `~/flop-agent` |
+| `KEYSTORE` | Path to your keystore JSON | *(required)* |
+| `FLOP_KEY_PASSWORD` | Keystore password, env only | *(required)* |
+| `MODEL` | Miner model filter | `qwen/qwen3-14b` |
+| `PROMPT_FILE` | Long prompt file | `prompts/long-prompt.txt` |
+
+Start small and scale gradually: escrow 0.60 from a 1 FLOP balance, then
+5, 6, 10, 15, 22, … If a miner fails, escrow is refunded and you only lose
+the fee (~0.2–0.4 FLOP).
+
+## The rules that matter (learned the hard way)
+
+1. **Exactly one flop-agent process at a time.** A faucet claim running in
+   parallel with a spend session overwrites the channel journal — `recover`
+   then can't find the open channel. The wrapper takes a lock file and refuses
+   to start if another `kfa.mjs` process exists. Disable any scheduled
+   auto-claim while compounding.
+2. **Claim refill sequentially, only after PAID — async claim is core.**
+   Spend → verify settled PAID → `kfa claim --retry-minutes 30` (async queue:
+   patient retries, `Retry-After` honoured, same nonce, no double-claim) →
+   verify balance before/after. The claim may also run standalone when no
+   spend is running, but **never in parallel with a spend** (journal
+   overwrite, rule 1). Busy / capacity-full / `spend_missing` while waiting
+   is a normal queue state, not an error; without a settled spend the claim
+   simply waits or is held, which is expected. `scripts/claim-refill.sh`
+   enforces the lock and prints status before/after.
+3. **Long prompt + `--max-tokens 1024`.** Vouchers are
+   `min(escrow, G_n processed × fixed price)`, so processed compute must be
+   large. The tool defaults (short prompt, 128 tokens) are bad for vouchers.
+   Use a multi-part ~900-word prompt (see `prompts/long-prompt.txt`).
+4. **Filter `--model qwen/qwen3-14b`.** Some qwen3-8b miners fail to ack the
+   channel (escrow refunded, fee burned). The 14b filter avoids them and
+   raises G_n per session.
+5. **Judge fees by paymentInfo, not the tool estimate.** The tool's fee
+   estimate understates actual forceOpen/forceSettle fees by ~4–5×
+   (observed: estimate 0.0661 vs actual 0.304627 FLOP). Our gate: realistic
+   forceOpen+forceSettle ≤ 0.75 FLOP/session. Never `--ignore-fees`, never
+   `--allow-unproven`.
+6. **Check finality lag before spending** (lag = best − finalized block).
+   Stuck hundreds of blocks behind → wait. Lag < 50 and finalized moving →
+   go; the tool itself waits for finality and stops safely (spent 0) if it
+   stalls for 10 minutes. `scripts/preflight-finality.mjs` samples this.
+7. **A quiet tool is not a failed session.** Verify on-chain (channel status /
+   balance on the testnet explorer) before concluding anything. A channel
+   once settled PAID on-chain while the tool looked stuck.
+8. **The journal is a secret.** It holds channel intent + session keys while a
+   channel is open. Mode 600, never print/copy/commit it.
+9. **One session per decision.** After a failure/refund, reassess miner, fee,
+   and finality before the next session — no blind retry loops.
+
+## Layout
+
+```
+SKILL.md                        Agent skill instructions (ID + EN summary)
+README.md                       This file
+NOTICE                          Upstream attribution
+LICENSE                         MIT (our wrapper/playbook)
+scripts/preflight-finality.mjs  Finality lag sampler (RPC wss testnet)
+scripts/run-session.sh          Locked single-session runner + sequential claim
+scripts/claim-refill.sh         Async faucet claim (core): retry, same nonce, lock, status checks
+prompts/long-prompt.txt         Generic ~900-word prompt example
+```
+
+## Bahasa Indonesia
+
+Skill + wrapper + playbook teruji untuk compounding faucet FLOP **testnet**,
+di atas kriptolia/flop-agent (MIT) — kode upstream bukan milik kami, lihat
+`NOTICE`. **Fitur inti: klaim faucet ASYNC** (`kfa claim --retry-minutes 30`,
+antrean async, retry sabar mengikuti `Retry-After`, nonce sama sehingga tidak
+bisa dobel klaim) lewat `scripts/claim-refill.sh`, dijalankan sekuensial
+setelah PAID atau standalone bila tidak ada spend berjalan — tidak pernah
+paralel dengan spend karena journal tertimpa; busy/cap/`spend_missing` adalah
+keadaan normal antrean, bukan error; saldo diverifikasi sebelum/sesudah.
+Terbukti 13 Des 2026: escrow 0,60 → refill 10; escrow 5 → refill 10;
+escrow 6 → refill 12, membuktikan **refill = 2× spend (min 10, cap 1.000/24 jam,
+syarat miner_paid ≥ 0,425)**. Aturan inti: satu proses flop-agent saja (klaim
+paralel menimpa journal), klaim refill sekuensial setelah PAID, prompt panjang
+~900 kata + `--max-tokens 1024`, filter model `qwen/qwen3-14b`, fee dinilai dari
+paymentInfo (estimasi tool meremehkan 4–5×), cek finality lag sebelum spend
+(macet ratusan blok = tunggu; lag <50 dan bergerak = jalan), jangan
+`--ignore-fees`/`--allow-unproven`, verifikasi on-chain bila tool diam, escrow
+naik bertahap (refund hanya rugi fee), journal = secret, testnet saja, password
+hanya lewat env. Cara pakai lengkap ada di bagian Usage di atas dan `SKILL.md`.
+
+## License
+
+MIT for the wrapper, scripts, and documentation in this repo — see
+[LICENSE](LICENSE). Upstream kriptolia/flop-agent is MIT by its authors — see
+[NOTICE](NOTICE).
