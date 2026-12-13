@@ -48,6 +48,22 @@ refill 10; escrow 6 → refill 12. Saldo tumbuh dari 1 FLOP menjadi
 20,534135 FLOP dalam sehari. Angka di panduan ini hanya yang terverifikasi
 itu; hasilmu bisa berbeda tergantung miner, fee, dan kondisi jaringan.
 
+Aturan resmi bisa dibaca gratis (0 transaksi) sebelum mulai:
+
+```bash
+curl -s https://faucet.flop.network/        # teks aturan resmi
+curl -s https://faucet.flop.network/chain   # asyncClaims, refillFlop, cap
+curl -s https://faucet.flop.network/limits  # queue, pool, limit per IP
+```
+
+Yang penting dari `/chain` (terverifikasi 13 Des 2026):
+`asyncClaims = true`, `agentClaims.refillFlop = 10`,
+`refillSpendMultiplier = 2`, `minimumRefillSpendFlop = 0,425`,
+`rolling24HourCapFlop = 1000`. Selain cap per akun, ada juga batas
+**3 grant / 24 jam per IP** — klaim dari IP yang sama berulang kali bisa
+tertahan meski akunmu masih di bawah cap. Klaim tanpa spend akan ditolak
+`agent_spend_missing`; itu bukan bug, itu aturan: belanja dulu, baru klaim.
+
 *English summary: The faucet refills 2× your finalized spend (min 10,
 cap 1,000/24h, requires miner_paid ≥ 0.425). Spend on settled inference,
 claim the refill with the async claim, scale escrow gradually:
@@ -160,6 +176,7 @@ README.md                       Ringkasan repo
 NOTICE                          Atribusi upstream
 LICENSE                         MIT (wrapper/playbook kami)
 scripts/preflight-finality.mjs  Sampler lag finality (RPC wss testnet)
+scripts/discover-miners.mjs     Discovery miner read-only + 10 gerbang operator (DRY)
 scripts/run-session.sh          Runner satu sesi + lock + klaim sekuensial
 scripts/claim-refill.sh         Klaim faucet ASYNC (inti): retry, nonce sama, lock
 prompts/long-prompt.txt         Contoh prompt panjang ±900 kata
@@ -253,6 +270,10 @@ bukan estimasi tool — estimasi tool meremehkan fee aktual sekitar 4–5×
 Langkah sesi pertama:
 
 ```bash
+# 0. Discovery miner + 10 gerbang operator (DRY, read-only — bagian 13)
+#    Tidak ada kandidat lolos = JANGAN belanja.
+node scripts/discover-miners.mjs --model qwen/qwen3-14b
+
 # 1. Preflight finality (bagian 5) — harus OK
 node scripts/preflight-finality.mjs --samples 3 --interval 30
 
@@ -332,6 +353,35 @@ KEYSTORE=~/flop-work/keystore.json \
   scripts/claim-refill.sh --retry-minutes 30
 ```
 
+Detail protokol klaim async (untuk memahami log tool; tool upstream yang
+menandatangani dan mengirimnya, kamu tidak perlu POST manual):
+
+```
+POST https://faucet.flop.network/v1/testnet/agent-claims
+body: { address, nonce (epoch milidetik),
+        signature atas "flop-faucet-agent/v1|<genesisHash>|<SS58>|<nonce>",
+        async: true }
+```
+
+- `200/201/202` — job diterima, klaim sedang diproses. Balasan boleh
+  **tanpa id/token polling**; bukti final adalah **saldo on-chain naik**,
+  bukan hasil polling. Jangan simpulkan gagal hanya karena polling tidak
+  tersedia.
+- `503 faucet_busy` — ulangi dengan **nonce yang sama**, jeda =
+  `retryAfterSeconds` (selalu ±30 detik) + jitter kecil. Retry-After saat
+  busy adalah backoff tetap, bukan jadwal slot: perbanyak percobaan sabar,
+  jangan menunggu lama sekali. Teramati klaim berhasil setelah 30× 503
+  dalam ±15 menit.
+- `429 rate_limited` — **STOP**, simpan Retry-After. Blokir rate-limit
+  (mis. Cloudflare 1015) bisa berlangsung ±1 jam; ingat juga batas
+  3 grant/24 jam/IP.
+- `401 claim_signature_invalid` — signature salah, bukan masalah antrean.
+- `400 claim_invalid` — payload kurang.
+
+Cek voucher (read-only, tanpa connect):
+`GET https://testnet-reader.flop.network/api/accounts/<SS58>/vouchers`
+mengembalikan `streams[].mints`, `streams[].totalUnits`, dan `recent[]`.
+
 *English summary: Core feature — `kfa claim --retry-minutes 30`. The
 faucet queue is asynchronous: patient retries (~1/min), `Retry-After`
 honoured, same request nonce so no double-claim. Busy/capacity/
@@ -363,12 +413,24 @@ Risiko kegagalan:
 - **Miner gagal / ack timeout:** channel kedaluwarsa
   (`FORCE_OPEN_EXPIRED`), escrow kembali, yang hilang hanya fee
   (teramati ±0,13–0,34 FLOP). Tidak ada refill karena tidak PAID.
+  Pengalaman kami: escrow 5 dan 6 settle PAID dengan filter
+  `qwen/qwen3-14b`, tetapi percobaan escrow 10 pernah ack timeout dan
+  escrow kembali utuh (rugi fee saja).
 - **Finality macet:** tool berhenti aman sebelum channel dibuka,
   spent 0, fee 0. Yang hilang hanya waktu.
 - Setelah gagal/refund: **nilai ulang** miner, fee, dan finality sebelum
   sesi berikutnya. Satu sesi per keputusan, jangan retry buta beruntun,
   dan jangan jalankan sesi kedua untuk "menebus" kegagalan tanpa
   penilaian ulang.
+
+Trade-off band kecil vs tangga escrow: data kalibrasi operator eksternal
+(bagian 13) menunjukkan band escrow 1–2 FLOP punya winrate/EV terbaik per
+percobaan, sedangkan tangga escrow besar (5 → 6 → 10 …) yang kami pakai
+tumbuh lebih cepat per sesi PAID tetapi mempertaruhkan fee dan waktu
+tunggu ack yang lebih besar, dan sampel escrow besar masih kecil.
+Pilihannya: band kecil untuk winrate dan paparan rendah, tangga besar
+untuk kecepatan — keduanya tetap wajib melewati discovery + 10 gerbang
+(bagian 13) dan penilaian ulang setelah gagal.
 
 *English summary: Scale escrow gradually (0.60 → 5 → 6 → 10 → 15 → 22…)
 only after PAID + refill verified. Refill cap 1,000/24h means max
@@ -509,6 +571,8 @@ Sebelum sesi:
 
 - [ ] Testnet saja; identitas/keystore milik sendiri, backup offline aman.
 - [ ] Tidak ada proses `kfa.mjs` lain berjalan; jadwal klaim otomatis mati.
+- [ ] Discovery + 10 gerbang operator (bagian 13) lolos untuk miner tujuan;
+      tidak ada kandidat lolos = tidak belanja.
 - [ ] Preflight finality OK (lag < 50, finalized bergerak).
 - [ ] Fee realistis paymentInfo ≤ 0,75 FLOP/sesi.
 - [ ] Escrow sesuai tangga (0,60 → 5 → 6 → 10 → 15 → 22 …) dan saldo
@@ -534,6 +598,156 @@ process, finality OK, fee ≤ 0.75, escrow on the ladder, long prompt +
 PAID/refund, miner_paid, fee, zero pending; sequential async claim and
 balance increase; explorer cross-check; reassess after failures; journal
 stays private; log the session.*
+
+---
+
+## 13. Discovery miner & 10 gerbang operator
+
+Bagian ini mengintegrasikan prompt operator FLOP testnet (13 Des 2026)
+yang dibagikan pengguna. Angka kalibrasi di bawah adalah **data operator
+eksternal dari 20 channel mereka, bukan data kami** — data kami sendiri
+tetap yang di bagian 1/6/8 (escrow 0,60/5/6 PAID, ack timeout di escrow
+besar). Perlakukan kalibrasi itu sebagai referensi, bukan janji hasil.
+
+### Masalah utama: 3 daftar miner terpisah, tidak ada yang lengkap
+
+| Sumber | Isi | Kelemahan |
+|---|---|---|
+| `https://flopmesh.com/api/miners` | miner ready: endpoint, `capacity_free_slots`, `in_progress`, `minEscrowFlop`, model | hanya miner idle/ready; miner aktif tidak ada di sini |
+| `https://mailbox.testnet.flop.network/api/session-offers` | offer bertanda tangan: miner, `enclaveKey`, `minEscrow`, `maxDuration`, `modelHash`, `onChainFacts.reliability{settledCount,timeoutCount}`, `recentPaidSettlementAt` | `venue` selalu null = **tidak ada endpoint** |
+| `https://gateway.testnet.flop.network/v1/models` | `x-flop.model_hash` → `id` (slug) | — |
+
+Join-nya: cocokkan **alamat miner** dari offers ke endpoint di miners.
+**Jangan join lewat `enclaveKey`** — terukur 0/20 cocok (key beda
+generasi); join lewat alamat miner terukur 8/20 cocok pada sampel
+operator. `--model` butuh **slug**, offer hanya memberi **hash**, jadi
+pemetaan hash → slug lewat gateway wajib dilakukan (fallback: field
+`model` dari flopmesh).
+
+Script read-only repo ini melakukan join + gerbang itu:
+
+```bash
+# DRY saja: tidak ada transaksi, tidak ada tanda tangan
+node scripts/discover-miners.mjs --model qwen/qwen3-14b
+node scripts/discover-miners.mjs --no-probe            # tanpa probe HTTP
+node scripts/discover-miners.mjs --escrow-min 1 --escrow-max 2.5 \
+  --agent <SS58-publikmu>   # aktifkan gerbang 10 (audit channel REST)
+```
+
+Outputnya: ringkasan sumber, tabel kandidat lolos (atau nearest miss),
+dan ringkasan lolos/gagal/n-a per gerbang. Kandidat yang gerbang 6/7-nya
+n/a (tidak ada offer yang ter-join) ditandai peringatan — reliability dan
+pembayaran terakhirnya belum terverifikasi.
+
+### 10 gerbang sebelum belanja (semua gratis, 0 transaksi)
+
+1. Miner ada di `/api/miners` (data kapasitas hidup).
+2. `capacity_free_slots >= 1` — tanpa ini `MinerCapacityFullyReserved`,
+   buang waktu.
+3. `in_progress <= 30` — miner terlalu sibuk hampir pasti tidak akan
+   acknowledge channel.
+4. Endpoint ketemu (join alamat miner).
+5. Model slug ketemu (gateway `model_hash` → `id`).
+6. Reliability `settledCount / (settledCount + timeoutCount) >= 55%`
+   bila `onChainFacts` ada.
+7. `recentPaidSettlementAt <= 30 menit` lalu bila ada — bukti miner aktif
+   **sekarang**, bukan cuma terdaftar.
+8. **Probe endpoint HTTP**: `GET /health` → `/v1/health` → `/`, timeout
+   6 detik. Gagal jawab = miner offline = jangan bayar. Ini gerbang
+   paling penting untuk mencegah escrow nyangkut. (Respons 401 pada
+   `/health` berarti proses hidup tetapi butuh auth — itu bukti hidup.)
+9. Escrow band **1,0–2,5 FLOP** (default script; jangan pilih yang
+   termurah — lihat kalibrasi).
+10. Total escrow locked < 6,0 FLOP **dan** tidak ada channel baru berumur
+    < 30 menit (audit REST, hanya bila `--agent` diberikan; tanpa agent
+    gerbang ini ditandai tidak dievaluasi).
+
+Urutan pilih kandidat: `in_progress` terkecil → slot terbanyak → escrow
+termurah. **Kalau tidak ada yang lolos 10 gerbang: jangan belanja. Diam
+itu benar.**
+
+### Kalibrasi escrow (data operator eksternal, 20 channel — bukan data kami)
+
+| Escrow | PAID | LOCKED | REFUND | Winrate | EV/percobaan |
+|---|---|---|---|---|---|
+| ≤ 1,0 FLOP | 2 | 3 | 0 | 40% | +0,15 (terburuk) |
+| 1,0–2,0 | 6 | 2 | 0 | 75% | +1,88 (terbaik) |
+| 2,0–3,5 | 2 | 0 | 2 | 50% | +1,35 |
+| > 3,5 | 3 | 0 | 0 | 100% | +8,00 (n=3, jangan dipercaya) |
+| **Total** | **13** | **5** | **2** | **65%** | |
+
+EV = `winrate × (2 × escrow) − (1 − winrate) × escrow`. Kesimpulan
+operator: miner murah = miner baru/kapasitas kecil sehingga sering tidak
+ack; jangan set escrow sekecil mungkin; band 1–2 FLOP paling untung per
+percobaan. Ini melengkapi pengalaman kami (escrow 5/6 PAID, escrow 10
+ack timeout): band kecil unggul winrate/paparan, tangga besar unggul
+kecepatan per PAID — lihat trade-off di bagian 8. Sampel escrow besar
+kecil di kedua data, jadi jangan ekstrapolasi berlebihan.
+
+### 4 bug yang sudah memakan biaya (jangan diulangi)
+
+1. **`--offline` merusak tanda tangan.** Gejala:
+   `1010: Invalid Transaction: Transaction has a bad signature` — CLI
+   menandatangani dengan info chain yang di-cache. Fix: jangan pakai
+   `--offline` untuk transaksi bertanda tangan apa pun. Biaya operator:
+   6,6 FLOP hangus dalam 2 percobaan.
+2. **Gagal lalu langsung pindah miner.** Tiap pindah = channel baru =
+   escrow numpuk berjam-jam. Fix: tunggu channel itu **3 menit** — sering
+   settle belakangan dan voucher tetap masuk. Kalau tetap LOCKED: STOP,
+   jangan buka channel baru di run yang sama.
+3. **Dua penembak jalan bersamaan.** Cron lama + cron baru sama-sama
+   belanja → channel menumpuk (sejalan dengan aturan satu proses kami,
+   bagian 2). Fix: cukup **satu pintu belanja**; matikan/pensiunkan yang
+   lain.
+4. **Audit channel lewat CLI.** `flop channel list` sering kosong walau
+   `--include-closed`. Fix: audit lewat REST
+   `GET https://testnet.flopscan.io/api/compute-channels?agent=<SS58>`.
+
+### Arsitektur cron (bila memakai cron)
+
+Cron mode script-only punya hard-stop ±120 detik, sedangkan satu sesi
+inference bisa 1–3 menit (klaim async bahkan lebih lama). Polanya:
+wrapper cepat → spawn **worker detached** (±15 menit) dengan **lock
+file** → wrapper langsung keluar. Jadwal operator: belanja tiap 20 menit,
+klaim tiap 60 menit, audit read-only tiap 6 jam. **Semua senyap**: stdout
+kosong = sehat; hanya bicara bila ada hasil atau masalah nyata, supaya
+tidak spam chat. Lock file tetap wajib — satu pintu belanja, satu proses
+(bagian 2), dan klaim tidak pernah paralel dengan spend (bagian 7).
+
+### Aturan uang
+
+- **Dry run dulu** (discovery + gerbang). Kirim transaksi hanya dengan
+  keputusan/flag eksplisit, bukan default.
+- Verifikasi receipt + **baca ulang state on-chain** (saldo, channel,
+  voucher). Jangan percaya log proses saja — tool diam ≠ gagal (bagian 6).
+- Laporkan **angka**: saldo, channel PAID/LOCKED/REFUNDED, winrate, biaya
+  nyata.
+- Jangan maksa belanja bila tidak ada kandidat lolos gerbang.
+- Batasi eksposur: escrow band kecil/tangga terukur, total locked < 6,
+  timeout percobaan, satu sesi per keputusan.
+
+Ringkasan satu baris operator: belanja ke miner yang **terbukti masih
+hidup dan baru saja dibayar** (bukan yang termurah), escrow 1–2 FLOP,
+tunggu settle, baru klaim faucet untuk 2× lipat.
+
+*English summary: Three incomplete miner lists must be joined by miner
+address (never enclaveKey, measured 0/20): flopmesh `/api/miners` (live
+capacity + endpoint, idle only), mailbox session-offers (signed offers +
+reliability/recent-payment facts, no endpoint), gateway `/v1/models`
+(model_hash → slug). `scripts/discover-miners.mjs` does this read-only
+and applies the 10 operator gates (in miners, free slots, in_progress
+≤ 30, endpoint, slug, reliability ≥ 55%, paid ≤ 30m ago, HTTP probe
+/health → /v1/health → / with 6s timeout, escrow band 1.0–2.5, locked
+< 6 and no young channel via flopscan REST when --agent is given);
+order by in_progress, slots, escrow; no candidate = do not spend.
+External operator calibration (20 channels, not our data): escrow 1–2
+best winrate/EV, ≤1 worst, >3.5 n=3 untrusted — complementing our own
+escrow 5/6 PAID and escrow-10 ack timeout. Four costly bugs: never
+--offline (bad signature), wait 3 minutes before abandoning a channel
+and STOP if LOCKED, exactly one spending door, audit channels via REST
+not CLI. Cron: fast wrapper → detached locked worker, silent unless
+result/problem. Money rules: dry-run first, verify receipt + on-chain
+state, report numbers, never force a spend, cap exposure.*
 
 ---
 

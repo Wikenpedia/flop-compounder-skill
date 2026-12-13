@@ -80,19 +80,55 @@ Spend maksimal yang masih menghasilkan refill penuh: 500 FLOP/hari.
     Jangan buat wallet/DID baru untuk compounding; pakai identitas existing.
 11. **Satu sesi per keputusan.** Bila sesi gagal/refund, laporkan dan nilai ulang
     miner/fee/finality sebelum sesi berikutnya — jangan retry buta beruntun.
+12. **Discovery + 10 gerbang operator sebelum belanja (DRY).** Jalankan
+    `node scripts/discover-miners.mjs` (read-only): join offers→miners lewat
+    **alamat miner** (jangan `enclaveKey`, terukur 0/20), petakan
+    `modelHash`→slug via gateway, lalu gerbang: ada di `/api/miners`,
+    `capacity_free_slots>=1`, `in_progress<=30`, endpoint ada, slug ada,
+    reliability `settled/(settled+timeout)>=55%` bila facts ada,
+    `recentPaidSettlementAt<=30m` bila ada, probe HTTP
+    `/health`→`/v1/health`→`/` timeout 6s, escrow band default 1,0–2,5,
+    total locked<6 + tidak ada channel <30m (audit REST flopscan
+    `compute-channels?agent=<SS58>` bila `--agent` diberikan). Urut
+    in_progress terkecil → slot terbanyak → escrow termurah.
+    **Tidak ada kandidat lolos = diam, jangan belanja.** Kandidat gerbang
+    6/7 n/a belum terverifikasi — perlakukan ekstra hati-hati. Kalibrasi
+    band 1–2 terbaik adalah data operator eksternal (20 channel), bukan
+    data kita; tangga escrow kita (5/6 PAID, 10 ack timeout) tetap berlaku
+    sebagai trade-off kecepatan vs winrate (GUIDE bagian 8 & 13).
+13. **Jangan pernah `--offline`** untuk transaksi bertanda tangan — tanda
+    tangan rusak (`bad signature`), pernah membakar 6,6 FLOP operator.
+14. **Satu pintu belanja.** Selain satu proses (aturan 1): matikan cron/
+    penembak lain; dua penembak bersamaan menumpuk channel. Cron harus
+    wrapper cepat → worker detached + lock file, senyap kecuali hasil/
+    masalah.
+15. **Audit channel lewat REST, bukan CLI.** `flop channel list` sering
+    kosong walau `--include-closed`; pakai
+    `GET https://testnet.flopscan.io/api/compute-channels?agent=<SS58>`.
+16. **Channel lambat: tunggu 3 menit sebelum anggap gagal** — sering settle
+    belakangan. Bila tetap LOCKED: **STOP**, jangan buka channel baru /
+    pindah miner di run yang sama (escrow numpuk).
+17. **Aturan uang:** dry-run dulu, transaksi hanya keputusan eksplisit,
+    verifikasi receipt + baca ulang state on-chain, laporkan angka
+    (saldo, PAID/LOCKED/REFUNDED, winrate, biaya nyata), batasi eksposur.
+    Ingat batas **3 grant/24 jam/IP** selain cap 1.000/akun; klaim tanpa
+    spend ditolak `agent_spend_missing` (aturan, bukan bug).
 
 ## Cara pakai
 
 ```bash
 # 1. Install upstream kfa (lihat README)
-# 2. Preflight finality
+# 2. Discovery miner + 10 gerbang operator (DRY, read-only)
+node scripts/discover-miners.mjs --model qwen/qwen3-14b
+
+# 3. Preflight finality
 node scripts/preflight-finality.mjs --samples 3 --interval 30
 
-# 3. Satu sesi compounding (lock + cek proses + klaim async sekuensial)
+# 4. Satu sesi compounding (lock + cek proses + klaim async sekuensial)
 FLOP_KEY_PASSWORD=... KFA_DIR=~/flop-agent KEYSTORE=~/flop-work/keystore.json \
   scripts/run-session.sh --escrow 6 --claim-after-paid
 
-# 4. Atau klaim faucet async saja (standalone, hanya bila tidak ada spend berjalan)
+# 5. Atau klaim faucet async saja (standalone, hanya bila tidak ada spend berjalan)
 FLOP_KEY_PASSWORD=... KFA_DIR=~/flop-agent KEYSTORE=~/flop-work/keystore.json \
   scripts/claim-refill.sh --retry-minutes 30
 ```
@@ -119,4 +155,13 @@ estimate understates actual fees 4–5×), check finality lag before spending
 (hundreds of blocks behind = wait; lag < 50 and moving = go), never
 `--ignore-fees`/`--allow-unproven`, verify on-chain if the tool goes quiet,
 scale escrow gradually (a refund only costs the fee), treat the journal as a
-secret, testnet only, password via env only.
+secret, testnet only, password via env only. Before spending, run the
+read-only discovery (`scripts/discover-miners.mjs`): join offers to miners
+by miner address (never enclaveKey), map modelHash to slug via the gateway,
+apply the 10 operator gates (capacity, in_progress, endpoint, slug,
+reliability ≥ 55%, paid ≤ 30m, HTTP probe, escrow band 1.0–2.5, locked < 6
+with no young channel via flopscan REST); no passing candidate means do
+not spend. Never `--offline`, exactly one spending door, audit channels
+via REST not CLI, wait 3 minutes before calling a channel failed and STOP
+if it stays LOCKED, dry-run first and verify on-chain state; remember the
+3 grants/24h/IP limit.

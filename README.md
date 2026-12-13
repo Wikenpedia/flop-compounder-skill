@@ -14,7 +14,8 @@ See [NOTICE](NOTICE) for attribution.
 (Indonesian main, English summary per section): compounding loop,
 security, identity setup, finality preflight, first session, async claim
 in detail, escrow ladder, explorer checks without connecting, airdrop
-readiness, troubleshooting/FAQ, and checklists.
+readiness, troubleshooting/FAQ, checklists, and miner discovery with the
+10 operator gates (join by miner address, endpoint probe, calibration).
 
 **Core feature — async faucet claim.** The refill half of the loop is the
 upstream async claim, `kfa claim --retry-minutes 30`: the faucet queue is
@@ -92,6 +93,12 @@ cd flop-compounder-skill
 ## Usage
 
 ```bash
+# Discovery: join the 3 miner lists by address + 10 operator gates (DRY,
+# read-only, no transactions). No passing candidate = do not spend.
+node scripts/discover-miners.mjs --model qwen/qwen3-14b
+node scripts/discover-miners.mjs --no-probe --escrow-min 1 --escrow-max 2.5
+node scripts/discover-miners.mjs --agent <your-public-SS58>  # + gate 10 audit
+
 # Preflight: is chain finality healthy enough to spend?
 node scripts/preflight-finality.mjs --samples 3 --interval 30
 
@@ -161,6 +168,14 @@ the fee (~0.2–0.4 FLOP).
    channel is open. Mode 600, never print/copy/commit it.
 9. **One session per decision.** After a failure/refund, reassess miner, fee,
    and finality before the next session — no blind retry loops.
+10. **Discovery + 10 operator gates before spending (DRY).**
+    `scripts/discover-miners.mjs` joins offers→miners by miner address
+    (never `enclaveKey`), maps modelHash→slug, and gates on capacity,
+    `in_progress`, endpoint, slug, reliability ≥ 55%, paid ≤ 30m ago,
+    HTTP probe, escrow band 1.0–2.5, and locked < 6 / no young channel
+    (flopscan REST). No passing candidate = do not spend. Never
+    `--offline`, one spending door only, audit channels via REST not CLI,
+    wait 3 minutes before calling a channel failed and STOP if LOCKED.
 
 ## Layout
 
@@ -171,6 +186,7 @@ README.md                       This file
 NOTICE                          Upstream attribution
 LICENSE                         MIT (our wrapper/playbook)
 scripts/preflight-finality.mjs  Finality lag sampler (RPC wss testnet)
+scripts/discover-miners.mjs     Read-only miner discovery: join 3 lists by address + 10 operator gates (DRY)
 scripts/run-session.sh          Locked single-session runner + sequential claim
 scripts/claim-refill.sh         Async faucet claim (core): retry, same nonce, lock, status checks
 prompts/long-prompt.txt         Generic ~900-word prompt example
