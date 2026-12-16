@@ -44,6 +44,20 @@ requiring `miner_paid >= 0.425` FLOP since the previous grant.
 Balance grew from the 1 FLOP starter grant to 20.534135 FLOP in one day.
 Max spend that still earns a full refill: 500 FLOP/day.
 
+## Proven results (16 Dec 2026): manual parallel batches
+
+Two manually supervised parallel batches settled the same day:
+
+| Batch | Outcome | Miner paid | Refill | Balance |
+|---|---|---|---|---|
+| 4 sessions × escrow 10 | 4 PAID | 34 FLOP | +80 FLOP | 49.113311 → 85.728366 |
+| 8 sessions × escrow 9.6 | 7 PAID, 2 REFUND (incl. replacements) | 57.12 FLOP | +134 FLOP | → 142.443938, pending 0 |
+
+Parallel sessions are only safe with a **separate journal/`KFA_HOME` per
+session**, a **different miner per session**, and enough fee reserve for every
+channel plus possible refunds. After the batch: reclaim/refund what failed,
+then claim the refill **sequentially** with the async claim. See GUIDE §14.
+
 ## Getting started (new account)
 
 1. Create your own FLOP testnet identity/keystore locally following the
@@ -142,11 +156,14 @@ the fee (~0.2–0.4 FLOP).
 
 ## The rules that matter (learned the hard way)
 
-1. **Exactly one flop-agent process at a time.** A faucet claim running in
-   parallel with a spend session overwrites the channel journal — `recover`
-   then can't find the open channel. The wrapper takes a lock file and refuses
-   to start if another `kfa.mjs` process exists. Disable any scheduled
-   auto-claim while compounding.
+1. **Exactly one flop-agent process per journal/`KFA_HOME`.** A faucet claim
+   running in parallel with a spend session in the same home overwrites the
+   channel journal — `recover` then can't find the open channel. The wrapper
+   takes a lock file and refuses to start if another `kfa.mjs` process exists.
+   Disable any scheduled auto-claim while compounding. Manual parallel
+   batches (GUIDE §14) are the deliberate exception: each session gets its
+   own journal/`KFA_HOME`, its own miner, and the refill claim still runs
+   sequentially afterwards — never in parallel with spends.
 2. **Claim refill sequentially, only after PAID — async claim is core.**
    Spend → verify settled PAID → `kfa claim --retry-minutes 30` (async queue:
    patient retries, `Retry-After` honoured, same nonce, no double-claim) →
@@ -165,9 +182,13 @@ the fee (~0.2–0.4 FLOP).
    raises G_n per session.
 5. **Judge fees by paymentInfo, not the tool estimate.** The tool's fee
    estimate understates actual forceOpen/forceSettle fees by ~4–5×
-   (observed: estimate 0.0661 vs actual 0.304627 FLOP). Our gate: realistic
-   forceOpen+forceSettle ≤ 0.75 FLOP/session. Never `--ignore-fees`, never
-   `--allow-unproven`.
+   (observed: estimate 0.0661 vs actual 0.304627 FLOP). Our scheduled gate:
+   realistic forceOpen+forceSettle ≤ 0.75 FLOP/session and fee multiplier
+   ≤ 50×. On 16 Dec 2026 the multiplier sat around 100×, with channel-open
+   fees ~0.76–0.85 FLOP/session and refund fees ~1.22–1.35 FLOP.
+   `--ignore-fees --max-fee-multiplier 100` was used only after the operator
+   explicitly chose to proceed with the fee risk explained — it is never a
+   scheduled/default setting. Never `--allow-unproven`.
 6. **Check finality lag before spending** (lag = best − finalized block).
    Stuck hundreds of blocks behind → wait. Lag < 50 and finalized moving →
    go; the tool itself waits for finality and stops safely (spent 0) if it
@@ -192,6 +213,19 @@ the fee (~0.2–0.4 FLOP).
     without changing fee/journal/settlement/claim logic. It cannot select
     a discovery candidate absent from the tool list (real example: `m20`
     passed discovery but was absent; `m01` was the best available target).
+12. **Parallel batches: separate homes, different miners, fee reserve.**
+    Proven 16 Dec 2026 (4×10 all PAID, refill +80; 8×9.6 → 7 PAID/2 REFUND,
+    refill +134). Each parallel session needs its own journal/`KFA_HOME`
+    (shared journal = overwrite), a different miner, and balance covering
+    total escrow + open fees + possible refund fees. Reclaim/refund failures
+    first, then one sequential async refill claim.
+13. **Vouchers are not final yet — real compute matters.** A later
+    recalculation is expected to count the actual compute processed during
+    the session, not just settled escrow. Long prompts and large token
+    budgets are safer than short sessions that merely settle.
+14. **Refill belongs to the spending account.** The faucet refill and
+    voucher are tied to the account that spent and settled; transferring
+    balance to someone else does not move voucher or refill rights.
 
 ## Layout
 
@@ -221,17 +255,26 @@ paralel dengan spend karena journal tertimpa; busy/cap/`spend_missing` adalah
 keadaan normal antrean, bukan error; saldo diverifikasi sebelum/sesudah.
 Terbukti 13 Des 2026: escrow 0,60 → refill 10; escrow 5 → refill 10;
 escrow 6 → refill 12, membuktikan **refill = 2× spend (min 10, cap 1.000/24 jam,
-syarat miner_paid ≥ 0,425)**. Aturan inti: satu proses flop-agent saja (klaim
-paralel menimpa journal), klaim refill sekuensial setelah PAID, prompt panjang
-~900 kata + `--max-tokens 1024`, filter model `qwen/qwen3-14b`, fee dinilai dari
-paymentInfo (estimasi tool meremehkan 4–5×), cek finality lag sebelum spend
-(macet ratusan blok = tunggu; lag <50 dan bergerak = jalan), jangan
-`--ignore-fees`/`--allow-unproven`, verifikasi on-chain bila tool diam, escrow
-naik bertahap (refund hanya rugi fee), journal = secret, testnet saja, password
-hanya lewat env. Cara pakai lengkap ada di [GUIDE.md](GUIDE.md) (panduan
-dwibahasa: loop compounding, keamanan, preflight finality, sesi pertama,
-klaim async, tangga escrow, cek explorer tanpa connect, kesiapan airdrop,
-troubleshooting/FAQ, checklist), bagian Usage di atas, dan `SKILL.md`.
+syarat miner_paid ≥ 0,425)**. Batch paralel manual terbukti 16 Des 2026:
+4×10 semua PAID refill +80 (saldo 49,113311 → 85,728366), lalu 8×9,6 hasil
+7 PAID/2 REFUND refill +134 (saldo → 142,443938, pending 0), dengan
+journal/`KFA_HOME` terpisah per sesi, miner berbeda, cadangan fee
+≥1,5 FLOP/sesi pada multiplier ~100×, reclaim/refund dulu baru klaim refill
+async sekuensial (GUIDE bagian 14). Aturan inti: satu proses flop-agent per
+journal/`KFA_HOME` (klaim paralel dengan spend menimpa journal), klaim refill
+sekuensial setelah PAID, prompt panjang ~900 kata + `--max-tokens 1024`
+(voucher belum final, recalculation menghitung komputasi nyata), filter model
+`qwen/qwen3-14b`, fee dinilai dari paymentInfo (estimasi tool meremehkan
+4–5×), cek finality lag sebelum spend (macet ratusan blok = tunggu; lag <50
+dan bergerak = jalan), `--ignore-fees` hanya keputusan eksplisit operator
+bukan default terjadwal, jangan `--allow-unproven`, verifikasi on-chain bila
+tool diam, escrow naik bertahap (refund hanya rugi fee), refill/voucher
+terikat akun yang spend dan tidak bisa dibagi, journal = secret, testnet
+saja, password hanya lewat env. Cara pakai lengkap ada di
+[GUIDE.md](GUIDE.md) (panduan dwibahasa: loop compounding, keamanan,
+preflight finality, sesi pertama, klaim async, tangga escrow, cek explorer
+tanpa connect, kesiapan airdrop, troubleshooting/FAQ, checklist, discovery
+miner, batch paralel manual), bagian Usage di atas, dan `SKILL.md`.
 
 ## License
 

@@ -91,10 +91,12 @@ Aturan keamanan (tidak bisa ditawar):
 3. **Journal = secret.** Journal tool menyimpan intent channel + kunci
    sesi selama channel terbuka. Perlakukan seperti private key: mode 600,
    jangan tampilkan, salin, screenshot, atau commit.
-4. **Satu proses flop-agent saja, selalu.** Klaim yang berjalan paralel
-   dengan spend menimpa journal channel dan merusak recovery. Wrapper di
-   repo ini menegakkannya dengan lock file + cek proses. Matikan jadwal
-   klaim otomatis selama compounding berjalan.
+4. **Satu proses flop-agent per journal/`KFA_HOME`, selalu.** Klaim yang
+   berjalan paralel dengan spend di home yang sama menimpa journal channel
+   dan merusak recovery. Wrapper di repo ini menegakkannya dengan lock
+   file + cek proses. Matikan jadwal klaim otomatis selama compounding
+   berjalan. Satu-satunya pengecualian adalah batch paralel manual
+   (bagian 14) dengan journal/`KFA_HOME` terpisah per sesi.
 5. **Jangan screenshot passphrase/seed.** Jangan kirim passphrase, seed,
    private key, atau isi keystore ke chat/situs/orang mana pun. Password
    hanya lewat env `FLOP_KEY_PASSWORD`, tidak pernah di-echo.
@@ -256,7 +258,7 @@ Parameter lengkap yang dipakai wrapper (dan alasannya):
 | `--model` | `qwen/qwen3-14b` | hindari miner qwen3-8b yang gagal ack; G_n lebih besar |
 | `--max-tokens` | `1024` | compute terproses besar untuk voucher |
 | `--prompt` | prompt panjang ±900 kata | voucher = `min(escrow, G_n × fixed price)` |
-| `--ignore-fees` | **tidak pernah** | penjaga fee harus tetap aktif |
+| `--ignore-fees` | **tidak untuk terjadwal** | penjaga fee tetap aktif; hanya keputusan eksplisit operator (bagian 14) |
 | `--allow-unproven` | **tidak pernah** | miner tanpa riwayat PAID harus ditolak |
 
 Prompt: pakai prompt multi-bagian panjang (contoh generik
@@ -340,9 +342,11 @@ Kapan menjalankan klaim:
   otomatis setelah spend selesai bersih.
 - **Standalone:** boleh, **hanya bila tidak ada spend/proses kfa lain
   berjalan** (mis. klaim starter, atau refill yang belum sempat diklaim).
-- **Paralel dengan spend: TERLARANG.** Dua proses flop-agent menimpa
-  journal channel satu sama lain; recovery jadi tidak menemukan channel
-  yang terbuka. Script menolak jalan bila lock/proses lain terdeteksi —
+- **Paralel dengan spend: TERLARANG.** Klaim yang jalan bersamaan spend
+  menimpa journal channel; recovery jadi tidak menemukan channel yang
+  terbuka, termasuk di tengah batch paralel (bagian 14): klaim refill
+  selalu sesudah batch selesai dan refund beres. Script menolak jalan
+  bila lock/proses lain terdeteksi —
   jangan akali penolakan itu, dan matikan jadwal klaim otomatis selama
   compounding.
 
@@ -525,8 +529,10 @@ reset.*
   disengaja. Tunggu proses itu selesai; jangan jalankan klaim dan spend
   paralel, dan matikan jadwal klaim otomatis selama compounding.
 - **Fee terasa besar** — bandingkan dengan paymentInfo realistis, bukan
-  estimasi tool (meremehkan 4–5×). Di atas gerbang 0,75 FLOP/sesi,
-  tunggu fee turun. Jangan pernah `--ignore-fees`.
+  estimasi tool (meremehkan 4–5×). Di atas gerbang terjadwal
+  0,75 FLOP/sesi / multiplier 50×, tunggu fee turun. `--ignore-fees`
+  hanya keputusan eksplisit operator untuk batch manual (bagian 14),
+  bukan jalan pintas terjadwal.
 - **Refill tidak sebesar 2× spend** — cek: spend benar-benar finalized?
   `miner_paid >= 0,425` sejak grant sebelumnya? Sudah menyentuh cap
   1.000/24 jam? Refill minimum 10, jadi spend kecil tetap 10.
@@ -804,6 +810,123 @@ logic, but only among miners already in the tool list. In the real test,
 `m20` passed discovery yet was absent from that list, so `m01` was
 targeted; its 2 FLOP escrow refunded after `RECONCILIATION_UNKNOWN`,
 with 0.202104 fee and no refill.*
+
+---
+
+## 14. Batch paralel manual: rumus, cadangan fee, dan urutan aman
+
+Bagian ini mencatat dua batch paralel manual yang berhasil pada
+**16 Des 2026**. Ini mode operator yang diawasi langsung, bukan mode
+otomatis: loop terjadwal tetap memakai gerbang multiplier ≤50× dan tidak
+belanja di atasnya. Batch paralel menghabiskan sebagian besar saldo dalam
+satu putaran supaya refill 2× spend yang settle juga besar, dengan risiko
+fee yang harus dihitung dulu.
+
+### Hasil terverifikasi 16 Des 2026
+
+| Batch | Rencana | Hasil | Miner paid | Fee total | Refill | Saldo |
+|---|---|---|---|---|---|---|
+| 1 | 4 sesi × escrow 10 | 4 PAID | 34 | ±3,38 | +80 | 49,113311 → 85,728366 |
+| 2 | 8 sesi × escrow 9,6 | 7 PAID, 2 REFUND (termasuk sesi pengganti) | 57,12 | ±10,08 | +134 | 85,728366 → 142,443938, pending 0 |
+
+Batch 2 membuka 9 channel total karena ada pengganti setelah refund;
+escrow yang PAID 67,2 dan yang refund 19,2. Refill tetap 2× spend yang
+finalized/PAID, bukan 2× escrow yang direncanakan.
+
+### Rumus ukuran batch dari saldo
+
+```
+total escrow batch + cadangan fee ≤ saldo
+cadangan fee ≥ jumlah sesi × 1,5 FLOP        (pada multiplier ~100×)
+escrow per sesi = (saldo − cadangan fee) / jumlah sesi, dibulatkan ke bawah
+```
+
+Angka 1,5 FLOP/sesi berasal dari fee teramati 16 Des 2026: fee buka
+channel 0,76–0,85 FLOP per sesi, dan fee refund 1,22–1,35 FLOP bila sesi
+gagal. Cadangan harus menutup skenario beberapa refund, bukan hanya fee
+buka. Contoh hitungan nyata:
+
+- Saldo 49,113311 → 4 sesi: cadangan ±9,11, escrow 4×10 = 40.
+- Saldo 85,728366 → 8 sesi: 8×10 = 80 menyisakan cadangan hanya 5,73
+  (terlalu tipis), jadi escrow diturunkan ke 9,6: total 76,8, cadangan
+  ±8,93. Keputusan menurunkan escrow demi cadangan fee ini yang membuat
+  batch tetap aman saat 2 sesi refund.
+
+Jangan memaksakan escrow bulat bila cadangan fee jadi tipis. Fee refund
+lebih mahal daripada fee buka, dan sesi pengganti setelah refund hanya
+boleh dibuka bila saldo tersisa masih menutup escrow + cadangan feenya.
+
+### Syarat wajib per sesi paralel
+
+1. **Journal/`KFA_HOME` terpisah per sesi.** Ini syarat mutlak. Beberapa
+   proses flop-agent dengan journal yang sama saling menimpa dan merusak
+   recovery channel. Salinan kerja terpisah per sesi, keystore yang sama
+   hanya dibaca, passphrase lewat env tanpa echo.
+2. **Miner berbeda per sesi.** Pilih dari discovery + gerbang operator
+   (bagian 13): reliability tertinggi, pembayaran PAID terakhir ≤30 menit,
+   slot bebas cukup, probe endpoint hidup, model besar
+   (`qwen/qwen3-14b` atau `qwen/qwen3-32b` bila benar-benar tersedia).
+   Hindari miner yang baru timeout/refund di batch sebelumnya. Bila miner
+   pilihan gagal sebelum escrow terbuka (mis. tidak ready), ganti miner
+   sebelum membuka channel; bila escrow sudah terbuka lalu refund, nilai
+   ulang dulu sebelum sesi pengganti.
+3. **Prompt panjang + token besar.** Pakai prompt panjang multi-bagian dan
+   `--max-tokens 1024`. Voucher yang terlihat sekarang disebut belum
+   final: recalculation-nya menghitung komputasi nyata yang diproses
+   miner selama sesi, bukan cuma escrow yang settle. Sesi pendek asal
+   settle berisiko vouchernya terpotong banyak saat recalculation; sesi
+   dengan komputasi benar-benar jalan lebih aman.
+4. **Preview sebelum kirim.** Preview harus membuktikan miner dan escrow
+   tiap sesi benar sebelum transaksi dikirim.
+
+### Risiko multiplier ~100× dan `--ignore-fees`
+
+Pada 16 Des 2026 multiplier fee bertahan sekitar 99,5–100×, jauh di atas
+gerbang terjadwal ≤50×. Fee buka 0,76–0,85 FLOP berarti ±8% dari escrow
+10 hangus sebagai fee per sesi, dan refund menambah fee 1,22–1,35.
+Tool menolak jalan di atas gerbang fee; `--ignore-fees
+--max-fee-multiplier 100` pada kedua batch hanya dipakai setelah risiko
+fee dijelaskan dan operator secara eksplisit memilih gas. Itu bukan
+default, bukan untuk cron/loop terjadwal, dan `--offline` /
+`--allow-unproven` tetap tidak pernah dipakai.
+
+### Urutan akhir batch: reclaim dulu, refill sekuensial
+
+1. Tunggu semua sesi selesai; verifikasi status tiap channel on-chain
+   (settled/PAID atau refund), jangan percaya log proses saja.
+2. Reclaim/refund channel yang gagal bila masih ada yang pending/stuck;
+   pastikan pending akhir 0. Escrow refund kembali, yang hilang fee-nya.
+3. Baru klaim refill faucet **async dan sekuensial** (bagian 7): satu
+   klaim, retry sabar mengikuti `Retry-After` dengan nonce yang sama,
+   berhenti saat saldo naik atau kena 429. Klaim tidak pernah paralel
+   dengan spend, termasuk di tengah batch.
+4. Catat angka batch: saldo awal/akhir, PAID/REFUND, miner paid, fee,
+   multiplier, refill, pending. Angka inilah dasar ukuran batch berikutnya.
+
+### Batas: refill dan voucher tidak bisa dibagi
+
+Refill faucet dan voucher terikat pada akun yang spend dan settle.
+Mentransfer saldo FLOP testnet ke orang lain tidak memindahkan voucher
+atau hak refill akunmu, dan tidak ada cara membagi grant refill itu
+sendiri. Identitas/keystore tidak pernah dibagikan ke siapa pun.
+
+*English summary: Two supervised manual parallel batches settled on
+16 Dec 2026: 4×10 escrow, all PAID, miner paid 34, refill +80, balance
+49.113311 → 85.728366; then 8×9.6, 7 PAID/2 REFUND, miner paid 57.12,
+refill +134, balance → 142.443938, pending 0. Size a batch as
+`total escrow + fee reserve ≤ balance` with reserve ≥ sessions × 1.5 FLOP
+at ~100× multiplier (observed open fees 0.76–0.85/session, refund fees
+1.22–1.35); lower per-session escrow rather than starve the reserve
+(8×10 was cut to 8×9.6 for exactly this reason). Every parallel session
+needs its own journal/`KFA_HOME`, a different gate-passing miner, a long
+prompt with large token budget (voucher recalculation is expected to
+count real processed compute, not just settled escrow), and a preview
+proving miner+escrow. `--ignore-fees --max-fee-multiplier 100` was used
+only after the operator explicitly accepted the fee risk; scheduled loops
+keep the ≤50× gate. Finish in order: verify each channel on-chain,
+reclaim/refund failures to zero pending, then one sequential async refill
+claim. Refill and voucher belong to the spending account and cannot be
+shared or transferred.*
 
 ---
 
